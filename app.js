@@ -1,6 +1,6 @@
-// ===== La Despensa — prototipo =====
-// Todo se guarda de momento en el propio móvil (localStorage).
-// En la siguiente fase, recetas y lista pasarán a una base de datos compartida por la familia.
+// ===== La Despensa =====
+// Recetas y lista se comparten con la familia a través de Supabase (ver config.js y supabase.sql).
+// Si Supabase no está configurado o no hay código de familia, todo se guarda solo en este móvil.
 
 const $ = (s, el = document) => el.querySelector(s);
 const IMG = f => f ? `https://prod-mercadona.imgix.net/images/${f}?fit=crop&h=200&w=200` : '';
@@ -39,6 +39,50 @@ const lee = (k, def) => { try { return JSON.parse(localStorage.getItem('despensa
 let yo = lee('yo', null);
 let lista = lee('lista', []);
 let recetas = lee('recetas', null) ?? [recetaEjemplo()];
+
+// ---------- Nube (Supabase) ----------
+// El código de familia llega con el enlace de invitación (…/#f=CODIGO) o se escribe a mano.
+let familia = lee('familia', '');
+{
+  const m = location.hash.match(/f=([\w-]{20,})/);
+  if (m) { familia = m[1]; guarda('familia', familia); history.replaceState(null, '', location.pathname); }
+}
+const HAY_NUBE = typeof SUPABASE_URL !== 'undefined' && !!SUPABASE_URL && !!SUPABASE_KEY;
+const enNube = () => HAY_NUBE && familia.length >= 20;
+
+async function api(tabla, { metodo = 'GET', filtro = '', cuerpo } = {}) {
+  const h = { apikey: SUPABASE_KEY, 'x-familia': familia, 'Content-Type': 'application/json' };
+  if (SUPABASE_KEY.startsWith('eyJ')) h.Authorization = 'Bearer ' + SUPABASE_KEY; // claves «legacy»
+  if (metodo === 'POST') h.Prefer = 'return=representation';
+  const q = metodo === 'POST' ? '' : `?familia=eq.${encodeURIComponent(familia)}${filtro}`;
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/${tabla}${q}`,
+    { method: metodo, headers: h, body: cuerpo ? JSON.stringify({ ...cuerpo, familia }) : undefined });
+  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  return r.status === 204 || metodo === 'PATCH' || metodo === 'DELETE' ? null : r.json();
+}
+
+let ultimaSync = null;
+async function sincroniza() {
+  if (!enNube()) return pintaEstado();
+  try {
+    const [l, r] = await Promise.all([
+      api('lista', { filtro: '&order=creada.desc' }),
+      api('recetas', { filtro: '&order=creada.desc' })
+    ]);
+    lista = l; recetas = r; ultimaSync = new Date();
+    guarda('lista', lista); guarda('recetas', recetas);
+    pintaLista(); pintaRecetas();
+  } catch (e) { console.warn(e); ultimaSync = false; }
+  pintaEstado();
+}
+function pintaEstado() {
+  const t = !HAY_NUBE || !familia ? 'Guardado solo en este móvil'
+    : ultimaSync === false ? '⚠︎ Sin conexión: mostrando lo último guardado'
+    : '✓ Compartido con la familia';
+  document.querySelectorAll('.estado-nube').forEach(p => p.textContent = t);
+}
+// Si algo falla al guardar, se avisa y se vuelve a cargar lo que hay en la nube
+const fallo = e => { console.warn(e); avisa('No se ha podido guardar. ¿Hay conexión?'); sincroniza(); };
 
 function normaliza(t) {
   return t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -197,8 +241,12 @@ function pintaNutricion(d) {
 // ---------- Lista de la compra ----------
 function anadeALista(texto, pid) {
   if (lista.some(i => !i.hecho && i.texto === texto)) { avisa('Ya estaba en la lista'); return; }
-  lista.unshift({ id: Date.now() + Math.random(), texto, pid, de: yo, hecho: false });
+  const nuevo = { id: -Date.now() - Math.random(), texto, pid, de: yo, hecho: false };
+  lista.unshift(nuevo);
   guarda('lista', lista); pintaLista(); avisa('Añadido a la lista ✓');
+  if (enNube()) api('lista', { metodo: 'POST', cuerpo: { texto, pid, de: yo, hecho: false } })
+    .then(([fila]) => { Object.assign(nuevo, fila); guarda('lista', lista); pintaLista(); })
+    .catch(fallo);
 }
 function pintaLista() {
   const pend = lista.filter(i => !i.hecho).length;
@@ -217,8 +265,13 @@ function pintaLista() {
 $('#items').addEventListener('click', e => {
   const b = e.target.closest('[data-acc]'); if (!b) return;
   const id = +b.closest('.item').dataset.id;
-  if (b.dataset.acc === 'marcar') { const i = lista.find(x => x.id === id); i.hecho = !i.hecho; }
-  else lista = lista.filter(x => x.id !== id);
+  if (b.dataset.acc === 'marcar') {
+    const i = lista.find(x => x.id === id); i.hecho = !i.hecho;
+    if (enNube() && id > 0) api('lista', { metodo: 'PATCH', filtro: `&id=eq.${id}`, cuerpo: { hecho: i.hecho } }).catch(fallo);
+  } else {
+    lista = lista.filter(x => x.id !== id);
+    if (enNube() && id > 0) api('lista', { metodo: 'DELETE', filtro: `&id=eq.${id}` }).catch(fallo);
+  }
   guarda('lista', lista); pintaLista();
 });
 $('#form-lista').addEventListener('submit', e => {
@@ -226,7 +279,10 @@ $('#form-lista').addEventListener('submit', e => {
   const t = $('#nuevo-item').value.trim(); if (!t) return;
   anadeALista(t, null); $('#nuevo-item').value = '';
 });
-$('#borrar-hechos').onclick = () => { lista = lista.filter(i => !i.hecho); guarda('lista', lista); pintaLista(); };
+$('#borrar-hechos').onclick = () => {
+  lista = lista.filter(i => !i.hecho); guarda('lista', lista); pintaLista();
+  if (enNube()) api('lista', { metodo: 'DELETE', filtro: '&hecho=eq.true' }).catch(fallo);
+};
 
 // ---------- Recetas ----------
 function recetaEjemplo() {
@@ -267,7 +323,11 @@ function abreReceta(id) {
   $('#todo-lista').onclick = () => { r.ingredientes.forEach(i => anadeALista(i.texto, i.pid)); cierraHoja(); avisa('Ingredientes añadidos ✓'); };
   $('.ingr').onclick = e => { const li = e.target.closest('[data-id]'); if (li) abreProducto(li.dataset.id); };
   const b = $('#borrar-receta');
-  if (b) b.onclick = () => { if (confirm('¿Borrar esta receta?')) { recetas = recetas.filter(x => x.id !== id); guarda('recetas', recetas); pintaRecetas(); cierraHoja(); } };
+  if (b) b.onclick = () => {
+    if (!confirm('¿Borrar esta receta?')) return;
+    recetas = recetas.filter(x => x.id !== id); guarda('recetas', recetas); pintaRecetas(); cierraHoja();
+    if (enNube() && id > 0) api('recetas', { metodo: 'DELETE', filtro: `&id=eq.${id}` }).catch(fallo);
+  };
 }
 
 $('#nueva-receta').onclick = () => {
@@ -303,23 +363,40 @@ $('#nueva-receta').onclick = () => {
   $('#f-receta').onsubmit = e => {
     e.preventDefault();
     if (!ingr.length) { avisa('Añade al menos un ingrediente'); return; }
-    recetas.unshift({ id: Date.now(), titulo: $('#r-titulo').value.trim(), autor: yo || 'Alguien',
+    const datos = { titulo: $('#r-titulo').value.trim(), autor: yo || 'Alguien',
       raciones: +$('#r-rac').value || null, ingredientes: ingr,
-      pasos: $('#r-pasos').value.split('\n').map(s => s.trim()).filter(Boolean) });
+      pasos: $('#r-pasos').value.split('\n').map(s => s.trim()).filter(Boolean) };
+    const nueva = { id: -Date.now(), ...datos };
+    recetas.unshift(nueva);
     guarda('recetas', recetas); pintaRecetas(); cierraHoja(); avisa('Receta guardada ✓');
+    if (enNube()) api('recetas', { metodo: 'POST', cuerpo: datos })
+      .then(([fila]) => { Object.assign(nueva, fila); guarda('recetas', recetas); pintaRecetas(); })
+      .catch(fallo);
   };
 };
 
 // ---------- ¿Quién eres? ----------
 const FAMILIA = ['Mamá', 'Papá', 'Marcos', 'David'];
 function eligeQuien() {
+  const pideCodigo = HAY_NUBE && !familia;
   abreHoja(`<h2 style="margin:8px 0 0">¿Quién eres?</h2>
     <p class="nota">Así la familia sabe quién ha pedido cada cosa o ha subido cada receta.</p>
-    <div class="personas">${FAMILIA.map(n => `<button data-n="${n}">${n}</button>`).join('')}</div>`, !!yo);
+    ${pideCodigo ? `<div class="form"><label>Código de familia</label>
+      <input id="codigo" placeholder="Te lo pasa Marcos" autocomplete="off" autocapitalize="off" spellcheck="false"></div>` : ''}
+    <div class="personas">${FAMILIA.map(n => `<button data-n="${n}">${n}</button>`).join('')}</div>
+    ${HAY_NUBE && familia ? `<button class="enlace" id="olvidar">Cambiar código de familia</button>` : ''}`, !!yo && !pideCodigo);
   $('.personas').onclick = e => {
     const n = e.target.dataset.n; if (!n) return;
+    if (pideCodigo) {
+      const c = $('#codigo').value.trim();
+      if (c && c.length < 20) { avisa('Ese código no parece correcto'); return; }
+      if (c) { familia = c; guarda('familia', familia); }
+    }
     yo = n; guarda('yo', yo); $('#quien').textContent = yo; cierraHoja();
+    sincroniza();
   };
+  const o = $('#olvidar');
+  if (o) o.onclick = () => { familia = ''; guarda('familia', ''); eligeQuien(); pintaEstado(); };
 }
 $('#quien').onclick = eligeQuien;
 
@@ -351,7 +428,11 @@ function avisa(t) {
 
 // ---------- Arranque ----------
 $('#quien').textContent = yo || '¿Quién?';
-if (!yo) eligeQuien();
+if (!yo || (HAY_NUBE && !familia)) eligeQuien();
 cargaCatalogo().then(() => {
-  pintaChips(); pintaResultados(); pintaLista(); pintaRecetas();
+  pintaChips(); pintaResultados(); pintaLista(); pintaRecetas(); pintaEstado();
+  sincroniza();
 });
+// Mantener al día lo que cambian los demás: al volver a la app y cada 15 s mientras está abierta
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sincroniza(); });
+setInterval(() => { if (document.visibilityState === 'visible') sincroniza(); }, 15000);
