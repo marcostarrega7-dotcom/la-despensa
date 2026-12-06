@@ -556,13 +556,48 @@ function avisa(t) {
 
 // ---------- Arranque ----------
 document.addEventListener('error', e => { if (e.target.tagName === 'IMG') e.target.style.display = 'none'; }, true);
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  const habiaVersion = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js');
+  // Cuando se instala una versión nueva del service worker, se recarga una vez para estrenarla
+  let recargando = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (habiaVersion && !recargando) { recargando = true; location.reload(); }
+  });
+}
+
+// ---------- Actualizaciones ----------
+// En el iPhone, la app de la pantalla de inicio no se recarga al volver a ella: se «despierta».
+// Por eso, cada vez que vuelves a la app se comprueba si hay versión nueva de la app o del catálogo.
+const firmas = {};
+async function firma(archivo) {
+  try {
+    const r = await fetch(archivo, { method: 'HEAD', cache: 'no-cache' });
+    return r.ok ? (r.headers.get('last-modified') || r.headers.get('etag')) : null;
+  } catch { return null; }
+}
+async function compruebaNovedades() {
+  navigator.serviceWorker?.getRegistration().then(r => r?.update()).catch(() => {});
+  for (const f of ['index.html', 'app.js', 'styles.css', 'config.js', 'catalogo.json']) {
+    const nueva = await firma(f);
+    if (!nueva) return;                       // sin conexión: ya se mirará luego
+    if (firmas[f] && firmas[f] !== nueva) {
+      if (f === 'catalogo.json') { await cargaCatalogo(); pintaChips(); pintaResultados(); pintaLista(); }
+      else if ($('#hoja').hidden) { location.reload(); return; }
+      else continue;                          // estás escribiendo algo: se recargará la próxima vez
+    }
+    firmas[f] = nueva;
+  }
+}
 $('#quien').textContent = yo || '¿Quién?';
 if (!yo || (HAY_NUBE && !familia)) eligeQuien();
 cargaCatalogo().then(() => {
   pintaChips(); pintaResultados(); pintaLista(); pintaRecetas(); pintaEstado();
-  sincroniza();
+  sincroniza(); compruebaNovedades();
 });
 // Mantener al día lo que cambian los demás: al volver a la app y cada 15 s mientras está abierta
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sincroniza(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { sincroniza(); compruebaNovedades(); }
+});
+addEventListener('pageshow', e => { if (e.persisted) compruebaNovedades(); });
 setInterval(() => { if (document.visibilityState === 'visible') sincroniza(); }, 15000);
