@@ -162,3 +162,48 @@ main { padding: 0 16px calc(var(--tabs) + env(safe-area-inset-bottom) + 24px); m
 
 .aviso { position: fixed; left: 50%; bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + 16px); transform: translateX(-50%);
   background: var(--texto); color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 14px; z-index: 30; white-space: nowrap; }
+
+/* ===== Recetas con foto y nutrición ===== */
+.oculto { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.recetas .receta { padding: 0; overflow: hidden; }
+.receta-foto { display: block; width: 100%; aspect-ratio: 20 / 13; object-fit: cover; background: #eee9de; }
+.receta-txt { padding: 14px 16px; }
+.receta-hero { display: block; width: calc(100% + 40px); margin: -10px -20px 12px; aspect-ratio: 4 / 3; max-height: 46vh;
+  object-fit: cover; border-radius: 22px 22px 0 0; background: #eee9de; }
+.hoja:has(.receta-hero) .asa { position: relative; z-index: 1; }
+.cab-ingr { display: flex; align-items: center; justify-content: space-between; margin: 20px 0 8px; }
+.cab-ingr h3 { margin: 0; }
+.stepper.raciones { background: var(--tarjeta); box-shadow: var(--sombra); }
+.stepper.raciones span { min-width: 90px; font-size: 14px; }
+.acciones-receta { display: flex; justify-content: center; gap: 28px; margin-top: 10px; }
+.acciones-receta .enlace { margin: 12px 0; }
+.enlace.peligro { color: #B4472B; }
+
+.foto-zona { width: 100%; aspect-ratio: 20 / 11; margin-top: 14px; border: 2px dashed #d6d1c5; border-radius: 18px;
+  background: var(--tarjeta); color: var(--suave); display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 6px; position: relative; overflow: hidden; font-weight: 600; }
+.foto-zona svg { width: 34px; height: 34px; }
+.foto-zona img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.foto-cambiar { position: absolute; right: 10px; bottom: 10px; background: rgba(0,0,0,.55); color: #fff;
+  padding: 6px 12px; border-radius: 999px; font-size: 13px; }
+
+.ingr-form li { display: grid; grid-template-columns: 34px 1fr auto; grid-template-areas: "img nom x" "img cant cant";
+  gap: 6px 10px; align-items: center; }
+.ingr-form li > img, .ingr-form .sin-img { grid-area: img; align-self: start; width: 34px; height: 34px; border-radius: 8px; background: #f0ede6; }
+.ing-nombre { grid-area: nom; font-size: 15px; line-height: 1.25; }
+.ingr-form .quitar { grid-area: x; align-self: start; }
+.ing-cant { grid-area: cant; display: flex; gap: 6px; }
+.ing-cant input, .ing-cant select { border: 1px solid var(--linea); background: var(--fondo); border-radius: 10px;
+  padding: 8px 10px; font-size: 16px; }
+.ing-cant input { width: 96px; text-align: right; }
+.ing-cant select { flex: 1; min-width: 0; -webkit-appearance: none; appearance: none; color: var(--texto);
+  background-image: linear-gradient(45deg, transparent 50%, var(--suave) 50%), linear-gradient(135deg, var(--suave) 50%, transparent 50%);
+  background-position: calc(100% - 16px) 55%, calc(100% - 11px) 55%; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 28px; }
+
+.nutri-receta { margin-top: 6px; }
+.dato .v small { font-size: 13px; font-weight: 600; margin-left: 1px; }
+.barra-macros { display: flex; height: 10px; border-radius: 5px; overflow: hidden; margin-top: 12px; background: var(--linea); }
+.m-prot { background: #2F7A4D; } .m-hc { background: #E0B33A; } .m-gra { background: #E0803A; }
+.leyenda-macros { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--suave); margin-top: 6px; }
+.leyenda-macros i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 5px; }
+#r-nutri:not(:empty) { margin-top: 18px; }

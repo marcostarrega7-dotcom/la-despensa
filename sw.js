@@ -3,8 +3,8 @@
 // Estrategia: SIEMPRE se intenta primero la versión nueva de internet. Solo si no hay
 // conexión, o tarda más de 3 segundos, se usa la copia guardada.
 
-const CACHE = 'despensa-v2';
-const BASICOS = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'data.js',
+const CACHE = 'despensa-v3';
+const BASICOS = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'data.js', 'nutricion.js',
   'manifest.json', 'icon-180.png', 'icon-192.png', 'catalogo.json'];
 const ESPERA_MAX = 3000;
 

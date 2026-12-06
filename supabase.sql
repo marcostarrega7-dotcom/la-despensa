@@ -51,3 +51,7 @@ grant select, insert, update, delete on recetas, lista to anon;
 
 -- Ampliación (diciembre 2026): cantidades en la lista de la compra
 alter table lista add column if not exists cantidad int not null default 1;
+
+-- Ampliación (diciembre 2026): foto del plato en las recetas
+alter table recetas add column if not exists foto text;   -- foto grande (se descarga al abrir la receta)
+alter table recetas add column if not exists mini text;   -- miniatura para la lista de recetas
