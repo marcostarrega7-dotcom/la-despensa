@@ -1,0 +1,325 @@
+// ===== La Despensa — prototipo =====
+// Todo se guarda de momento en el propio móvil (localStorage).
+// En la siguiente fase, recetas y lista pasarán a una base de datos compartida por la familia.
+
+const $ = (s, el = document) => el.querySelector(s);
+const IMG = f => f ? `https://prod-mercadona.imgix.net/images/${f}?fit=crop&h=200&w=200` : '';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const euros = n => n.toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
+const num = (n, d = 1) => n == null || isNaN(n) ? '–' : (+n).toLocaleString('es-ES', { maximumFractionDigits: d });
+
+// ---------- Datos ----------
+const PRODUCTOS = CATALOGO.map(([id, nombre, seccion, img, precio, tam, unidad, ean]) => ({
+  id, nombre, seccion, img, precio, tam, unidad, ean,
+  clave: normaliza(nombre + ' ' + seccion)
+}));
+const POR_ID = Object.fromEntries(PRODUCTOS.map(p => [p.id, p]));
+const SECCIONES = [...new Set(PRODUCTOS.map(p => p.seccion))];
+
+const guarda = (k, v) => localStorage.setItem('despensa.' + k, JSON.stringify(v));
+const lee = (k, def) => { try { return JSON.parse(localStorage.getItem('despensa.' + k)) ?? def; } catch { return def; } };
+
+let yo = lee('yo', null);
+let lista = lee('lista', []);
+let recetas = lee('recetas', null) ?? [recetaEjemplo()];
+
+function normaliza(t) {
+  return t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+}
+
+// ---------- Buscador ----------
+// Cada palabra buscada tiene que aparecer en el producto. Se aceptan plurales: «macarrones» encuentra «macarrón».
+function variantes(palabra) {
+  const v = [palabra];
+  if (palabra.length > 4 && palabra.endsWith('ces')) v.push(palabra.slice(0, -3) + 'z');
+  if (palabra.length > 4 && palabra.endsWith('es')) v.push(palabra.slice(0, -2));
+  if (palabra.length > 3 && palabra.endsWith('s')) v.push(palabra.slice(0, -1));
+  return v;
+}
+function buscar(texto, seccion) {
+  const palabras = normaliza(texto).split(/\s+/).filter(Boolean);
+  let r = PRODUCTOS.filter(p =>
+    (!seccion || p.seccion === seccion) &&
+    palabras.every(w => variantes(w).some(v => p.clave.includes(v))));
+  // Primero los que empiezan por lo buscado
+  if (palabras[0]) {
+    const w = palabras[0];
+    r.sort((a, b) => (normaliza(b.nombre).startsWith(w) - normaliza(a.nombre).startsWith(w)));
+  }
+  return r;
+}
+
+let seccionActiva = null;
+function pintaChips() {
+  $('#chips').innerHTML = SECCIONES.map(s =>
+    `<button class="chip ${s === seccionActiva ? 'on' : ''}" data-s="${esc(s)}">${esc(s)}</button>`).join('');
+}
+$('#chips').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  seccionActiva = seccionActiva === b.dataset.s ? null : b.dataset.s;
+  pintaChips(); pintaResultados();
+});
+
+function filaProducto(p) {
+  const ref = p.unidad === 'ud' ? `${p.tam} uds` : `${num(p.tam, 3)} ${p.unidad}`;
+  const porUnidad = p.unidad === 'ud' ? '' : ` · ${euros(p.precio / p.tam)}/${p.unidad}`;
+  return `<li class="producto" data-id="${p.id}">
+    <img src="${IMG(p.img)}" alt="" loading="lazy">
+    <div class="txt"><div class="nom">${esc(p.nombre)}</div><div class="det">${ref}${porUnidad}</div></div>
+    <div class="precio">${euros(p.precio)}</div></li>`;
+}
+
+function pintaResultados() {
+  const q = $('#q').value.trim();
+  if (!q && !seccionActiva) {
+    $('#info-res').textContent = '';
+    $('#resultados').innerHTML = `<li class="vacio"><b>¿Qué necesitas?</b>Escribe o dicta un producto, o toca una sección.</li>`;
+    return;
+  }
+  const r = buscar(q, seccionActiva);
+  $('#info-res').textContent = r.length ? `${r.length} producto${r.length > 1 ? 's' : ''}` : '';
+  $('#resultados').innerHTML = r.length ? r.map(filaProducto).join('')
+    : `<li class="vacio"><b>No encuentro «${esc(q)}»</b>Prueba con otra palabra. (En este prototipo solo hay algunas secciones.)</li>`;
+}
+$('#q').addEventListener('input', () => {
+  // Al escribir se busca en todo el catálogo, no solo en la sección marcada
+  if ($('#q').value.trim() && seccionActiva) { seccionActiva = null; pintaChips(); }
+  pintaResultados();
+});
+$('#resultados').addEventListener('click', e => {
+  const li = e.target.closest('.producto'); if (li) abreProducto(li.dataset.id);
+});
+
+// Búsqueda por voz (si el navegador la permite; en iPhone también vale el micrófono del teclado)
+const Reconocimiento = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (Reconocimiento) {
+  const mic = $('#mic'); mic.hidden = false;
+  mic.addEventListener('click', () => {
+    const rec = new Reconocimiento();
+    rec.lang = 'es-ES'; rec.interimResults = false;
+    mic.classList.add('escuchando');
+    rec.onresult = ev => { $('#q').value = ev.results[0][0].transcript.replace(/\.$/, ''); pintaResultados(); };
+    rec.onend = () => mic.classList.remove('escuchando');
+    rec.onerror = () => { mic.classList.remove('escuchando'); avisa('No te he oído bien, prueba otra vez'); };
+    rec.start();
+  });
+}
+
+// ---------- Ficha de producto ----------
+async function abreProducto(id) {
+  const p = POR_ID[id];
+  abreHoja(`<div class="ficha">
+    <img class="ficha-img" src="${IMG(p.img)}" alt="">
+    <h2>${esc(p.nombre)}</h2>
+    <p class="sub">${euros(p.precio)} · ${p.unidad === 'ud' ? p.tam + ' uds' : num(p.tam, 3) + ' ' + p.unidad}</p>
+    <div id="nutri"><p class="cargando">Buscando información nutricional…</p></div>
+    <button class="boton-grande" id="a-lista">Añadir a la lista</button>
+  </div>`);
+  $('#a-lista').onclick = () => { anadeALista(p.nombre, p.id); cierraHoja(); };
+  $('#nutri').innerHTML = pintaNutricion(await nutricion(p));
+}
+
+// La información nutricional viene de Open Food Facts (base de datos abierta) usando el código de barras.
+async function nutricion(p) {
+  if (NUTRI_FRESCOS[p.id]) {
+    const [kcal, prot, hc, azu, gra, fib] = NUTRI_FRESCOS[p.id];
+    return { kcal, prot, hc, azu, gra, fib, fuente: 'aprox' };
+  }
+  if (!p.ean) return null;
+  const cache = lee('off.' + p.ean, undefined);
+  if (cache !== undefined) return cache;
+  try {
+    const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${p.ean}.json?fields=nutriments,nutriscore_grade`);
+    const j = await r.json();
+    const n = j.product?.nutriments;
+    const datos = n && n['energy-kcal_100g'] != null ? {
+      kcal: n['energy-kcal_100g'], prot: n.proteins_100g, hc: n.carbohydrates_100g, azu: n.sugars_100g,
+      gra: n.fat_100g, sat: n['saturated-fat_100g'], fib: n.fiber_100g, sal: n.salt_100g,
+      ns: /^[a-e]$/.test(j.product.nutriscore_grade || '') ? j.product.nutriscore_grade : null, fuente: 'off'
+    } : null;
+    guarda('off.' + p.ean, datos);
+    return datos;
+  } catch {
+    return { error: true };
+  }
+}
+
+function pintaNutricion(d) {
+  if (!d) return `<p class="nota">Todavía no hay información nutricional de este producto en la base de datos abierta.</p>`;
+  if (d.error) return `<p class="nota">No se ha podido conectar. Revisa la conexión a internet.</p>`;
+  const fila = (n, v, u = 'g', ind) => v == null ? '' : `<div class="${ind ? 'ind' : ''}"><span>${n}</span><b>${num(v)} ${u}</b></div>`;
+  return `<div class="nutri-titulo"><h3>Por cada 100 g</h3><span>${d.fuente === 'aprox' ? 'valores medios aprox.' : ''}</span></div>
+    <div class="destacados">
+      <div class="dato kcal"><div class="v">${num(d.kcal, 0)}</div><div class="u">kcal</div></div>
+      <div class="dato"><div class="v">${num(d.prot)}</div><div class="u">proteína</div></div>
+      <div class="dato"><div class="v">${num(d.hc)}</div><div class="u">hidratos</div></div>
+      <div class="dato"><div class="v">${num(d.gra)}</div><div class="u">grasas</div></div>
+    </div>
+    <div class="tabla">
+      ${fila('Hidratos de carbono', d.hc)}${fila('de los cuales azúcares', d.azu, 'g', true)}
+      ${fila('Grasas', d.gra)}${fila('de las cuales saturadas', d.sat, 'g', true)}
+      ${fila('Fibra', d.fib)}${fila('Proteínas', d.prot)}${fila('Sal', d.sal)}
+    </div>
+    ${d.ns ? `<div class="nutriscore"><span class="ns ns-${d.ns}">${d.ns}</span> Nutri-Score</div>` : ''}
+    <p class="nota">${d.fuente === 'off' ? 'Fuente: Open Food Facts. Comprueba la etiqueta si es importante (alergias, dietas).' : 'Fruta y verdura fresca: valores medios orientativos.'}</p>`;
+}
+
+// ---------- Lista de la compra ----------
+function anadeALista(texto, pid) {
+  if (lista.some(i => !i.hecho && i.texto === texto)) { avisa('Ya estaba en la lista'); return; }
+  lista.unshift({ id: Date.now() + Math.random(), texto, pid, de: yo, hecho: false });
+  guarda('lista', lista); pintaLista(); avisa('Añadido a la lista ✓');
+}
+function pintaLista() {
+  const pend = lista.filter(i => !i.hecho).length;
+  $('#badge').hidden = !pend; $('#badge').textContent = pend;
+  $('#borrar-hechos').hidden = !lista.some(i => i.hecho);
+  const orden = [...lista.filter(i => !i.hecho), ...lista.filter(i => i.hecho)];
+  $('#items').innerHTML = orden.map(i => {
+    const p = POR_ID[i.pid];
+    return `<li class="item ${i.hecho ? 'hecho' : ''}" data-id="${i.id}">
+      <button class="check" data-acc="marcar" aria-label="Marcar">${i.hecho ? '✓' : ''}</button>
+      ${p ? `<img src="${IMG(p.img)}" alt="">` : ''}
+      <span class="item-txt">${esc(i.texto)}${i.de ? `<span class="item-de">lo pidió ${esc(i.de)}</span>` : ''}</span>
+      <button class="quitar" data-acc="quitar" aria-label="Quitar">×</button></li>`;
+  }).join('');
+}
+$('#items').addEventListener('click', e => {
+  const b = e.target.closest('[data-acc]'); if (!b) return;
+  const id = +b.closest('.item').dataset.id;
+  if (b.dataset.acc === 'marcar') { const i = lista.find(x => x.id === id); i.hecho = !i.hecho; }
+  else lista = lista.filter(x => x.id !== id);
+  guarda('lista', lista); pintaLista();
+});
+$('#form-lista').addEventListener('submit', e => {
+  e.preventDefault();
+  const t = $('#nuevo-item').value.trim(); if (!t) return;
+  anadeALista(t, null); $('#nuevo-item').value = '';
+});
+$('#borrar-hechos').onclick = () => { lista = lista.filter(i => !i.hecho); guarda('lista', lista); pintaLista(); };
+
+// ---------- Recetas ----------
+function recetaEjemplo() {
+  return {
+    id: 1, titulo: 'Macarrones con tomate y atún', autor: 'Ejemplo', raciones: 4,
+    ingredientes: [
+      { texto: 'Macarrón Hacendado', pid: '6326', cant: '400 g' },
+      { texto: 'Tomate frito Hacendado', pid: '17108', cant: '1 bote' },
+      { texto: 'Atún claro en aceite de oliva Hacendado (lata)', pid: '18071', cant: '2 latas' },
+      { texto: 'Queso curado mezcla Hacendado', pid: '50965', cant: 'al gusto' }
+    ],
+    pasos: ['Cuece los macarrones en agua con sal el tiempo que diga el paquete.',
+      'Escúrrelos y mézclalos con el tomate frito y el atún escurrido.',
+      'Sirve con queso rallado por encima.']
+  };
+}
+function pintaRecetas() {
+  $('#lista-recetas').innerHTML = recetas.length ? recetas.map(r => `<li class="receta" data-id="${r.id}">
+      <h3>${esc(r.titulo)}</h3><p>De ${esc(r.autor)} · ${r.ingredientes.length} ingredientes</p></li>`).join('')
+    : `<li class="vacio"><b>Aún no hay recetas</b>Guarda la primera receta de la familia.</li>`;
+}
+$('#lista-recetas').addEventListener('click', e => {
+  const li = e.target.closest('.receta'); if (li) abreReceta(+li.dataset.id);
+});
+function abreReceta(id) {
+  const r = recetas.find(x => x.id === id);
+  abreHoja(`<div class="receta-vista">
+    <h2>${esc(r.titulo)}</h2><p class="autor">De ${esc(r.autor)}${r.raciones ? ` · ${r.raciones} raciones` : ''}</p>
+    <h3>Ingredientes</h3>
+    <ul class="ingr">${r.ingredientes.map(i => {
+      const p = POR_ID[i.pid];
+      return `<li ${p ? `data-id="${p.id}" style="cursor:pointer"` : ''}>${p ? `<img src="${IMG(p.img)}" alt="">` : ''}<span>${esc(i.texto)}</span><span class="cant">${esc(i.cant || '')}</span></li>`;
+    }).join('')}</ul>
+    <button class="boton-grande" id="todo-lista">Añadir ingredientes a la lista</button>
+    ${r.pasos.length ? `<h3>Cómo se hace</h3><ol class="pasos">${r.pasos.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
+    ${r.autor === yo || r.autor === 'Ejemplo' ? `<button class="enlace" id="borrar-receta">Borrar receta</button>` : ''}
+  </div>`);
+  $('#todo-lista').onclick = () => { r.ingredientes.forEach(i => anadeALista(i.texto, i.pid)); cierraHoja(); avisa('Ingredientes añadidos ✓'); };
+  $('.ingr').onclick = e => { const li = e.target.closest('[data-id]'); if (li) abreProducto(li.dataset.id); };
+  const b = $('#borrar-receta');
+  if (b) b.onclick = () => { if (confirm('¿Borrar esta receta?')) { recetas = recetas.filter(x => x.id !== id); guarda('recetas', recetas); pintaRecetas(); cierraHoja(); } };
+}
+
+$('#nueva-receta').onclick = () => {
+  const ingr = [];
+  abreHoja(`<form class="form" id="f-receta">
+    <h2 style="margin:8px 0 0">Nueva receta</h2>
+    <label>Nombre del plato</label><input id="r-titulo" required placeholder="Lasaña de la abuela">
+    <label>Raciones</label><input id="r-rac" type="number" min="1" value="4" inputmode="numeric">
+    <label>Ingredientes</label>
+    <ul class="ingr ingr-form" id="r-ingr"></ul>
+    <input id="r-busca" placeholder="Busca un producto o escribe uno…" autocomplete="off">
+    <ul class="sugerencias" id="r-sug"></ul>
+    <label>Pasos (uno por línea)</label><textarea id="r-pasos" placeholder="Precalienta el horno a 180 ºC…"></textarea>
+    <button class="boton-grande">Guardar receta</button>
+  </form>`);
+  const pinta = () => $('#r-ingr').innerHTML = ingr.map((i, n) =>
+    `<li>${POR_ID[i.pid] ? `<img src="${IMG(POR_ID[i.pid].img)}" alt="">` : ''}<span style="flex:1">${esc(i.texto)}</span>
+     <input data-n="${n}" placeholder="cantidad" value="${esc(i.cant)}"><button type="button" class="quitar" data-q="${n}">×</button></li>`).join('');
+  $('#r-ingr').oninput = e => { if (e.target.dataset.n) ingr[e.target.dataset.n].cant = e.target.value; };
+  $('#r-ingr').onclick = e => { if (e.target.dataset.q) { ingr.splice(+e.target.dataset.q, 1); pinta(); } };
+  $('#r-busca').oninput = e => {
+    const t = e.target.value.trim();
+    $('#r-sug').innerHTML = !t ? '' : buscar(t).slice(0, 5).map(p =>
+      `<li data-id="${p.id}"><img src="${IMG(p.img)}" alt="">${esc(p.nombre)}</li>`).join('') +
+      `<li class="libre" data-libre="1">Usar «${esc(t)}» tal cual</li>`;
+  };
+  $('#r-sug').onclick = e => {
+    const li = e.target.closest('li'); if (!li) return;
+    const p = POR_ID[li.dataset.id];
+    ingr.push({ texto: p ? p.nombre : $('#r-busca').value.trim(), pid: p?.id || null, cant: '' });
+    $('#r-busca').value = ''; $('#r-sug').innerHTML = ''; pinta();
+  };
+  $('#f-receta').onsubmit = e => {
+    e.preventDefault();
+    if (!ingr.length) { avisa('Añade al menos un ingrediente'); return; }
+    recetas.unshift({ id: Date.now(), titulo: $('#r-titulo').value.trim(), autor: yo || 'Alguien',
+      raciones: +$('#r-rac').value || null, ingredientes: ingr,
+      pasos: $('#r-pasos').value.split('\n').map(s => s.trim()).filter(Boolean) });
+    guarda('recetas', recetas); pintaRecetas(); cierraHoja(); avisa('Receta guardada ✓');
+  };
+};
+
+// ---------- ¿Quién eres? ----------
+const FAMILIA = ['Mamá', 'Papá', 'Marcos', 'David'];
+function eligeQuien() {
+  abreHoja(`<h2 style="margin:8px 0 0">¿Quién eres?</h2>
+    <p class="nota">Así la familia sabe quién ha pedido cada cosa o ha subido cada receta.</p>
+    <div class="personas">${FAMILIA.map(n => `<button data-n="${n}">${n}</button>`).join('')}</div>`, !!yo);
+  $('.personas').onclick = e => {
+    const n = e.target.dataset.n; if (!n) return;
+    yo = n; guarda('yo', yo); $('#quien').textContent = yo; cierraHoja();
+  };
+}
+$('#quien').onclick = eligeQuien;
+
+// ---------- Pestañas, hoja y avisos ----------
+const TITULOS = { buscar: 'Buscar', recetas: 'Recetas', lista: 'Lista de la compra' };
+document.querySelector('.tabs').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('activa', x === b));
+  document.querySelectorAll('.vista').forEach(v => v.classList.toggle('activa', v.id === 'v-' + b.dataset.v));
+  $('#titulo').textContent = TITULOS[b.dataset.v];
+  window.scrollTo(0, 0);
+});
+
+function abreHoja(html, cerrable = true) {
+  $('#hoja-contenido').innerHTML = html;
+  $('#hoja').hidden = $('#velo').hidden = false;
+  $('#cerrar-hoja').hidden = !cerrable;
+  $('#velo').onclick = cerrable ? cierraHoja : null;
+  $('#hoja').scrollTop = 0;
+}
+function cierraHoja() { $('#hoja').hidden = $('#velo').hidden = true; }
+$('#cerrar-hoja').onclick = cierraHoja;
+
+let tAviso;
+function avisa(t) {
+  const a = $('#aviso'); a.textContent = t; a.hidden = false;
+  clearTimeout(tAviso); tAviso = setTimeout(() => a.hidden = true, 1800);
+}
+
+// ---------- Arranque ----------
+pintaChips(); pintaResultados(); pintaLista(); pintaRecetas();
+$('#quien').textContent = yo || '¿Quién?';
+if (!yo) eligeQuien();
