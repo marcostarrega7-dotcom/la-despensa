@@ -50,7 +50,8 @@ main { padding: 0 16px calc(var(--tabs) + env(safe-area-inset-bottom) + 24px); m
 .producto .txt { flex: 1; min-width: 0; }
 .producto .nom { font-weight: 600; font-size: 15px; line-height: 1.25; }
 .producto .det { color: var(--suave); font-size: 13px; margin-top: 2px; }
-.producto .precio { font-weight: 700; font-size: 16px; white-space: nowrap; }
+.producto .precio { font-weight: 700; font-size: 16px; white-space: nowrap; text-align: right; }
+.producto .antes { display: block; font-weight: 400; font-size: 12px; color: var(--suave); }
 .vacio { text-align: center; color: var(--suave); padding: 40px 20px; }
 .vacio b { display: block; color: var(--texto); font-size: 18px; margin-bottom: 6px; }
 

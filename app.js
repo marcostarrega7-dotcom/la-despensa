@@ -9,12 +9,29 @@ const euros = n => n.toLocaleString('es-ES', { style: 'currency', currency: 'EUR
 const num = (n, d = 1) => n == null || isNaN(n) ? '–' : (+n).toLocaleString('es-ES', { maximumFractionDigits: d });
 
 // ---------- Datos ----------
-const PRODUCTOS = CATALOGO.map(([id, nombre, seccion, img, precio, tam, unidad, ean]) => ({
-  id, nombre, seccion, img, precio, tam, unidad, ean,
-  clave: normaliza(nombre + ' ' + seccion)
-}));
-const POR_ID = Object.fromEntries(PRODUCTOS.map(p => [p.id, p]));
-const SECCIONES = [...new Set(PRODUCTOS.map(p => p.seccion))];
+// El catálogo completo (catalogo.json) lo actualiza GitHub cada noche.
+// Si no se puede cargar (por ejemplo, al abrir el archivo con doble clic), se usa la muestra de data.js.
+let PRODUCTOS = [], POR_ID = {}, SECCIONES = [], FECHA_CATALOGO = null;
+const MAX_RESULTADOS = 60;
+
+async function cargaCatalogo() {
+  let lista;
+  try {
+    const r = await fetch('catalogo.json', { cache: 'no-cache' });
+    if (!r.ok) throw 0;
+    const c = await r.json();
+    FECHA_CATALOGO = c.fecha;
+    lista = c.productos.map(([id, nombre, s, sub, img, precio, tam, unidad, ean, antes]) => ({
+      id, nombre, seccion: c.secciones[s], sub: c.subs[sub], img, precio, tam, unidad, ean, antes }));
+  } catch {
+    lista = CATALOGO.map(([id, nombre, seccion, img, precio, tam, unidad, ean]) => ({
+      id, nombre, seccion, sub: '', img, precio, tam, unidad, ean }));
+  }
+  PRODUCTOS = lista.filter(p => p.precio != null);
+  PRODUCTOS.forEach(p => p.clave = normaliza(`${p.nombre} ${p.sub} ${p.seccion}`));
+  POR_ID = Object.fromEntries(PRODUCTOS.map(p => [p.id, p]));
+  SECCIONES = [...new Set(PRODUCTOS.map(p => p.seccion))];
+}
 
 const guarda = (k, v) => localStorage.setItem('despensa.' + k, JSON.stringify(v));
 const lee = (k, def) => { try { return JSON.parse(localStorage.getItem('despensa.' + k)) ?? def; } catch { return def; } };
@@ -41,10 +58,14 @@ function buscar(texto, seccion) {
   let r = PRODUCTOS.filter(p =>
     (!seccion || p.seccion === seccion) &&
     palabras.every(w => variantes(w).some(v => p.clave.includes(v))));
-  // Primero los que empiezan por lo buscado
+  // Primero los que tienen lo buscado en el nombre (mejor si es al principio), luego por sección
   if (palabras[0]) {
-    const w = palabras[0];
-    r.sort((a, b) => (normaliza(b.nombre).startsWith(w) - normaliza(a.nombre).startsWith(w)));
+    const nota = p => {
+      const n = normaliza(p.nombre);
+      return palabras.reduce((s, w) => s + (variantes(w).some(v => n.startsWith(v)) ? 3
+        : variantes(w).some(v => n.includes(v)) ? 1 : 0), 0);
+    };
+    r = r.map(p => [nota(p), p]).sort((a, b) => b[0] - a[0]).map(x => x[1]);
   }
   return r;
 }
@@ -57,6 +78,7 @@ function pintaChips() {
 $('#chips').addEventListener('click', e => {
   const b = e.target.closest('.chip'); if (!b) return;
   seccionActiva = seccionActiva === b.dataset.s ? null : b.dataset.s;
+  mostrando = MAX_RESULTADOS;
   pintaChips(); pintaResultados();
 });
 
@@ -66,8 +88,10 @@ function filaProducto(p) {
   return `<li class="producto" data-id="${p.id}">
     <img src="${IMG(p.img)}" alt="" loading="lazy">
     <div class="txt"><div class="nom">${esc(p.nombre)}</div><div class="det">${ref}${porUnidad}</div></div>
-    <div class="precio">${euros(p.precio)}</div></li>`;
+    <div class="precio">${p.antes ? `<s class="antes">${euros(p.antes)}</s>` : ''}${euros(p.precio)}</div></li>`;
 }
+
+let mostrando = MAX_RESULTADOS;
 
 function pintaResultados() {
   const q = $('#q').value.trim();
@@ -78,10 +102,16 @@ function pintaResultados() {
   }
   const r = buscar(q, seccionActiva);
   $('#info-res').textContent = r.length ? `${r.length} producto${r.length > 1 ? 's' : ''}` : '';
-  $('#resultados').innerHTML = r.length ? r.map(filaProducto).join('')
-    : `<li class="vacio"><b>No encuentro «${esc(q)}»</b>Prueba con otra palabra. (En este prototipo solo hay algunas secciones.)</li>`;
+  $('#resultados').innerHTML = r.length
+    ? r.slice(0, mostrando).map(filaProducto).join('') +
+      (r.length > mostrando ? `<li><button class="enlace" id="ver-mas">Ver más (${r.length - mostrando})</button></li>` : '')
+    : `<li class="vacio"><b>No encuentro «${esc(q)}»</b>Prueba con otra palabra o una más general.</li>`;
 }
+$('#resultados').addEventListener('click', e => {
+  if (e.target.id === 'ver-mas') { mostrando += MAX_RESULTADOS; pintaResultados(); }
+});
 $('#q').addEventListener('input', () => {
+  mostrando = MAX_RESULTADOS;
   // Al escribir se busca en todo el catálogo, no solo en la sección marcada
   if ($('#q').value.trim() && seccionActiva) { seccionActiva = null; pintaChips(); }
   pintaResultados();
@@ -320,6 +350,8 @@ function avisa(t) {
 }
 
 // ---------- Arranque ----------
-pintaChips(); pintaResultados(); pintaLista(); pintaRecetas();
 $('#quien').textContent = yo || '¿Quién?';
 if (!yo) eligeQuien();
+cargaCatalogo().then(() => {
+  pintaChips(); pintaResultados(); pintaLista(); pintaRecetas();
+});

@@ -1,0 +1,29 @@
+name: Actualizar catálogo de Mercadona
+
+on:
+  schedule:
+    - cron: '23 4 * * *'   # cada noche (04:23 UTC, 05:23 en España)
+  workflow_dispatch:        # botón "Run workflow" para lanzarlo a mano
+
+permissions:
+  contents: write
+
+concurrency: catalogo
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/actualizar-catalogo.mjs
+      - name: Guardar si ha cambiado
+        run: |
+          git config user.name "La Despensa (automático)"
+          git config user.email "actions@users.noreply.github.com"
+          git add catalogo.json
+          git diff --cached --quiet || git commit -m "Catálogo actualizado $(date +%F)"
+          git push
