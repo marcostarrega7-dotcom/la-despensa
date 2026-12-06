@@ -48,3 +48,6 @@ create policy "solo mi familia" on lista for all to anon
   with check (length(familia) >= 20 and familia = familia_actual());
 
 grant select, insert, update, delete on recetas, lista to anon;
+
+-- Ampliación (diciembre 2026): cantidades en la lista de la compra
+alter table lista add column if not exists cantidad int not null default 1;

@@ -116,6 +116,18 @@ main { padding: 0 16px calc(var(--tabs) + env(safe-area-inset-bottom) + 24px); m
 .item-txt { flex: 1; min-width: 0; }
 .item-de { display: block; font-size: 12px; color: var(--suave); }
 .quitar { color: #b9b2a4; font-size: 20px; padding: 4px; }
+.items .pasillo { padding: 14px 14px 6px; font-size: 12px; font-weight: 700; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--verde); border-bottom: 1px solid var(--linea); background: #FBFAF6; }
+.items .pasillo:first-child { border-radius: var(--radio) var(--radio) 0 0; }
+.item-precio { color: var(--texto); font-weight: 600; }
+.stepper { display: flex; align-items: center; flex: none; background: var(--fondo); border-radius: 999px; }
+.stepper button { width: 34px; height: 34px; display: grid; place-items: center; font-size: 20px; color: var(--verde); }
+.stepper button svg { width: 18px; height: 18px; color: var(--suave); }
+.stepper span { min-width: 18px; text-align: center; font-weight: 700; font-size: 15px; }
+.total { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; margin-top: 12px;
+  padding: 14px 16px; background: var(--verde); color: #fff; border-radius: var(--radio); }
+.total b { font-size: 20px; }
+.total small { flex-basis: 100%; color: #d8eadd; font-size: 12px; margin-top: 2px; }
 
 /* Recetas */
 .recetas { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }

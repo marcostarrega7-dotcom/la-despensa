@@ -50,6 +50,7 @@ let familia = lee('familia', '');
 const HAY_NUBE = typeof SUPABASE_URL !== 'undefined' && !!SUPABASE_URL && !!SUPABASE_KEY;
 const enNube = () => HAY_NUBE && familia.length >= 20;
 
+class ErrorHttp extends Error {}
 async function api(tabla, { metodo = 'GET', filtro = '', cuerpo } = {}) {
   const h = { apikey: SUPABASE_KEY, 'x-familia': familia, 'Content-Type': 'application/json' };
   if (SUPABASE_KEY.startsWith('eyJ')) h.Authorization = 'Bearer ' + SUPABASE_KEY; // claves «legacy»
@@ -57,32 +58,83 @@ async function api(tabla, { metodo = 'GET', filtro = '', cuerpo } = {}) {
   const q = metodo === 'POST' ? '' : `?familia=eq.${encodeURIComponent(familia)}${filtro}`;
   const r = await fetch(`${SUPABASE_URL}/rest/v1/${tabla}${q}`,
     { method: metodo, headers: h, body: cuerpo ? JSON.stringify({ ...cuerpo, familia }) : undefined });
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (!r.ok) throw new ErrorHttp(`${r.status} ${await r.text()}`);
   return r.status === 204 || metodo === 'PATCH' || metodo === 'DELETE' ? null : r.json();
+}
+
+// --- Cola de cambios (para cuando no hay cobertura) ---
+// Cada cambio se apunta aquí y se envía en cuanto hay conexión, en el mismo orden.
+// Lo nuevo lleva un id provisional negativo hasta que la nube le da su id real.
+let cola = lee('cola', []);
+let mapaIds = lee('mapa-ids', {});
+let cambiosLocales = 0;
+const idProvisional = () => -(Date.now() * 1000 + Math.floor(Math.random() * 1000));
+const idReal = id => id < 0 ? mapaIds[id] : id;
+
+function enviaCambio(op) {
+  if (!enNube()) return;
+  cambiosLocales++;
+  cola.push(op); guarda('cola', cola);
+  procesaCola();
+}
+let procesando = null;
+const procesaCola = () => procesando ??= vaciaCola().finally(() => { procesando = null; pintaEstado(); });
+
+async function vaciaCola() {
+  while (cola.length) {
+    try { await ejecuta(cola[0]); }
+    catch (e) {
+      if (!(e instanceof ErrorHttp)) { ultimaSync = false; return; } // sin conexión: se reintenta más tarde
+      console.warn(e); avisa('Un cambio no se ha podido guardar');
+    }
+    cola.shift(); guarda('cola', cola);
+  }
+  mapaIds = {}; guarda('mapa-ids', mapaIds);
+}
+
+async function ejecuta(op) {
+  if (op.tipo === 'nuevo') {
+    const [fila] = await api(op.tabla, { metodo: 'POST', cuerpo: op.cuerpo });
+    mapaIds[op.tmp] = fila.id; guarda('mapa-ids', mapaIds);
+    const arr = op.tabla === 'lista' ? lista : recetas;
+    const obj = arr.find(x => x.id === op.tmp);
+    if (obj) { obj.id = fila.id; guarda(op.tabla, arr); op.tabla === 'lista' ? pintaLista() : pintaRecetas(); }
+    return;
+  }
+  const ids = op.ids.map(idReal).filter(Boolean);
+  if (!ids.length) return;
+  const filtro = `&id=in.(${ids.join(',')})`;
+  await api(op.tabla, op.tipo === 'cambio' ? { metodo: 'PATCH', filtro, cuerpo: op.cuerpo } : { metodo: 'DELETE', filtro });
 }
 
 let ultimaSync = null;
 async function sincroniza() {
   if (!enNube()) return pintaEstado();
+  await procesaCola();
+  if (cola.length) return pintaEstado();            // sigue sin conexión
+  const antes = cambiosLocales;
   try {
     const [l, r] = await Promise.all([
       api('lista', { filtro: '&order=creada.desc' }),
       api('recetas', { filtro: '&order=creada.desc' })
     ]);
-    lista = l; recetas = r; ultimaSync = new Date();
-    guarda('lista', lista); guarda('recetas', recetas);
-    pintaLista(); pintaRecetas();
+    ultimaSync = new Date();
+    if (cambiosLocales === antes && !cola.length) {  // si mientras tanto has tocado algo, se espera a la próxima
+      lista = l; recetas = r;
+      guarda('lista', lista); guarda('recetas', recetas);
+      pintaLista(); pintaRecetas();
+    }
   } catch (e) { console.warn(e); ultimaSync = false; }
   pintaEstado();
 }
 function pintaEstado() {
   const t = !HAY_NUBE || !familia ? 'Guardado solo en este móvil'
+    : cola.length ? `⏳ Sin cobertura: ${cola.length} cambio${cola.length > 1 ? 's' : ''} se enviará${cola.length > 1 ? 'n' : ''} al volver la conexión`
     : ultimaSync === false ? '⚠︎ Sin conexión: mostrando lo último guardado'
     : '✓ Compartido con la familia';
   document.querySelectorAll('.estado-nube').forEach(p => p.textContent = t);
 }
-// Si algo falla al guardar, se avisa y se vuelve a cargar lo que hay en la nube
-const fallo = e => { console.warn(e); avisa('No se ha podido guardar. ¿Hay conexión?'); sincroniza(); };
+window.addEventListener('online', () => sincroniza());
 
 function normaliza(t) {
   return t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -239,50 +291,128 @@ function pintaNutricion(d) {
 }
 
 // ---------- Lista de la compra ----------
-function anadeALista(texto, pid) {
-  if (lista.some(i => !i.hecho && i.texto === texto)) { avisa('Ya estaba en la lista'); return; }
-  const nuevo = { id: -Date.now() - Math.random(), texto, pid, de: yo, hecho: false };
-  lista.unshift(nuevo);
-  guarda('lista', lista); pintaLista(); avisa('Añadido a la lista ✓');
-  if (enNube()) api('lista', { metodo: 'POST', cuerpo: { texto, pid, de: yo, hecho: false } })
-    .then(([fila]) => { Object.assign(nuevo, fila); guarda('lista', lista); pintaLista(); })
-    .catch(fallo);
+// Orden aproximado de un recorrido por el súper (cada tienda varía un poco)
+const PASILLOS = ['Fruta y verdura', 'Panadería y pastelería', 'Carne', 'Marisco y pescado', 'Charcutería y quesos',
+  'Huevos, leche y mantequilla', 'Postres y yogures', 'Pizzas y platos preparados', 'Aceite, especias y salsas',
+  'Arroz, legumbres y pasta', 'Conservas, caldos y cremas', 'Cereales y galletas', 'Cacao, café e infusiones',
+  'Azúcar, caramelos y chocolate', 'Aperitivos', 'Zumos', 'Agua y refrescos', 'Bodega', 'Congelados', 'Bebé',
+  'Mascotas', 'Limpieza y hogar', 'Cuidado del cabello', 'Cuidado facial y corporal', 'Maquillaje',
+  'Fitoterapia y parafarmacia'];
+// Palabras muy habituales que se escriben a mano, con su sección directa
+const SECCION_COMUN = {
+  'Fruta y verdura': 'fruta verdura tomate lechuga cebolla patata ajo pimiento zanahoria calabacin berenjena pepino platano manzana pera naranja mandarina limon uva fresa melon sandia kiwi aguacate pina espinaca brocoli champinon seta perejil',
+  'Panadería y pastelería': 'pan barra baguette pistola bolleria croissant magdalena harina levadura tarta',
+  'Carne': 'carne pollo pechuga muslo ternera cerdo lomo filete hamburguesa salchicha picada chuleta costilla pavo cordero conejo',
+  'Marisco y pescado': 'pescado merluza salmon bacalao gamba langostino calamar sepia mejillon dorada lubina boqueron',
+  'Charcutería y quesos': 'queso jamon york chorizo fuet salchichon pavo mortadela',
+  'Huevos, leche y mantequilla': 'huevo leche mantequilla margarina',
+  'Postres y yogures': 'yogur natillas flan kefir postre',
+  'Agua y refrescos': 'agua refresco cocacola cola fanta',
+  'Limpieza y hogar': 'papel servilleta lejia detergente suavizante fregasuelos estropajo bayeta bolsa basura lavavajillas friegaplatos',
+  'Cuidado facial y corporal': 'gel desodorante dientes cepillo compresa crema',
+  'Cuidado del cabello': 'champu acondicionador mascarilla',
+  'Aceite, especias y salsas': 'aceite vinagre sal pimienta especias oregano mayonesa ketchup mostaza',
+  'Mascotas': 'pienso arena',
+};
+const DICC = {};
+for (const [sec, palabras] of Object.entries(SECCION_COMUN)) for (const w of palabras.split(' ')) DICC[w] = sec;
+
+const cacheSeccion = {};
+function seccionDe(i) {
+  const p = POR_ID[i.pid]; if (p) return p.seccion;
+  const k = normaliza(i.texto);
+  return cacheSeccion[k] ??= adivinaSeccion(k);
 }
+function adivinaSeccion(texto) {
+  const palabras = texto.split(/\s+/).filter(Boolean);
+  for (const w of palabras) for (const v of variantes(w)) if (DICC[v]) return DICC[v];
+  // Si no, se mira en qué sección hay más productos con palabras que EMPIECEN igual
+  // (así «pan» no se confunde con «pañales»)
+  const empieza = (p, w) => variantes(w).some(v => new RegExp('(^|\\s)' + v).test(normaliza(p.nombre)));
+  const votos = {};
+  PRODUCTOS.filter(p => palabras.every(w => empieza(p, w))).slice(0, 40)
+    .forEach(p => votos[p.seccion] = (votos[p.seccion] || 0) + 1);
+  return Object.entries(votos).sort((a, b) => b[1] - a[1])[0]?.[0] || 'Otros';
+}
+const posPasillo = s => { const n = PASILLOS.indexOf(s); return n < 0 ? 99 : n; };
+const cant = i => i.cantidad || 1;
+
+function anadeALista(texto, pid, silencioso) {
+  const ya = lista.find(i => !i.hecho && (pid ? i.pid === pid : !i.pid && normaliza(i.texto) === normaliza(texto)));
+  if (ya) {
+    cambiaCantidad(ya, cant(ya) + 1);
+    if (!silencioso) avisa(`Ya estaba: ahora hay ${cant(ya)}`);
+    return;
+  }
+  const nuevo = { id: idProvisional(), texto, pid, de: yo, hecho: false, cantidad: 1 };
+  lista.unshift(nuevo);
+  guarda('lista', lista); pintaLista();
+  if (!silencioso) avisa('Añadido a la lista ✓');
+  enviaCambio({ tipo: 'nuevo', tabla: 'lista', tmp: nuevo.id, cuerpo: { texto, pid, de: yo, hecho: false } });
+}
+function cambiaCantidad(i, n) {
+  if (n < 1) return quitaDeLista([i.id]);
+  i.cantidad = n; guarda('lista', lista); pintaLista();
+  enviaCambio({ tipo: 'cambio', tabla: 'lista', ids: [i.id], cuerpo: { cantidad: n } });
+}
+function quitaDeLista(ids) {
+  lista = lista.filter(x => !ids.includes(x.id)); guarda('lista', lista); pintaLista();
+  enviaCambio({ tipo: 'borrar', tabla: 'lista', ids });
+}
+
+function filaItem(i) {
+  const p = POR_ID[i.pid], n = cant(i);
+  const precio = p ? `<span class="item-precio">${euros(p.precio * n)}</span>` : '';
+  const papelera = `<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>`;
+  return `<li class="item ${i.hecho ? 'hecho' : ''}" data-id="${i.id}">
+    <button class="check" data-acc="marcar" aria-label="Marcar">${i.hecho ? '✓' : ''}</button>
+    ${p ? `<img src="${IMG(p.img)}" alt="">` : ''}
+    <span class="item-txt">${n > 1 && i.hecho ? `${n}× ` : ''}${esc(i.texto)}
+      <span class="item-de">${[i.de ? `lo pidió ${esc(i.de)}` : '', precio].filter(Boolean).join(' · ')}</span></span>
+    ${i.hecho ? '' : `<div class="stepper">
+      <button data-acc="menos" aria-label="${n > 1 ? 'Uno menos' : 'Quitar'}">${n > 1 ? '−' : papelera}</button>
+      <span>${n}</span><button data-acc="mas" aria-label="Uno más">+</button></div>`}
+  </li>`;
+}
+
 function pintaLista() {
-  const pend = lista.filter(i => !i.hecho).length;
-  $('#badge').hidden = !pend; $('#badge').textContent = pend;
-  $('#borrar-hechos').hidden = !lista.some(i => i.hecho);
-  const orden = [...lista.filter(i => !i.hecho), ...lista.filter(i => i.hecho)];
-  $('#items').innerHTML = orden.map(i => {
-    const p = POR_ID[i.pid];
-    return `<li class="item ${i.hecho ? 'hecho' : ''}" data-id="${i.id}">
-      <button class="check" data-acc="marcar" aria-label="Marcar">${i.hecho ? '✓' : ''}</button>
-      ${p ? `<img src="${IMG(p.img)}" alt="">` : ''}
-      <span class="item-txt">${esc(i.texto)}${i.de ? `<span class="item-de">lo pidió ${esc(i.de)}</span>` : ''}</span>
-      <button class="quitar" data-acc="quitar" aria-label="Quitar">×</button></li>`;
-  }).join('');
+  const pend = lista.filter(i => !i.hecho), hechos = lista.filter(i => i.hecho);
+  $('#badge').hidden = !pend.length; $('#badge').textContent = pend.length;
+  $('#borrar-hechos').hidden = !hechos.length;
+
+  // Agrupar lo pendiente por pasillo
+  const grupos = {};
+  for (const i of pend) (grupos[seccionDe(i)] ??= []).push(i);
+  const secciones = Object.keys(grupos).sort((a, b) => posPasillo(a) - posPasillo(b));
+  $('#items').innerHTML =
+    secciones.map(s => `<li class="pasillo">${esc(s)}</li>` + grupos[s].map(filaItem).join('')).join('') +
+    (hechos.length ? `<li class="pasillo">En el carro (${hechos.length})</li>` + hechos.map(filaItem).join('') : '');
+
+  // Total aproximado de lo que falta por coger
+  const conPrecio = pend.filter(i => POR_ID[i.pid]);
+  const total = conPrecio.reduce((s, i) => s + POR_ID[i.pid].precio * cant(i), 0);
+  const sinPrecio = pend.length - conPrecio.length;
+  $('#total').hidden = !conPrecio.length;
+  $('#total').innerHTML = `<span>Total aproximado</span><b>${euros(total)}</b>` +
+    (sinPrecio ? `<small>sin contar ${sinPrecio} cosa${sinPrecio > 1 ? 's' : ''} escrita${sinPrecio > 1 ? 's' : ''} a mano</small>` : '');
 }
 $('#items').addEventListener('click', e => {
   const b = e.target.closest('[data-acc]'); if (!b) return;
   const id = +b.closest('.item').dataset.id;
+  const i = lista.find(x => x.id === id); if (!i) return;
   if (b.dataset.acc === 'marcar') {
-    const i = lista.find(x => x.id === id); i.hecho = !i.hecho;
-    if (enNube() && id > 0) api('lista', { metodo: 'PATCH', filtro: `&id=eq.${id}`, cuerpo: { hecho: i.hecho } }).catch(fallo);
-  } else {
-    lista = lista.filter(x => x.id !== id);
-    if (enNube() && id > 0) api('lista', { metodo: 'DELETE', filtro: `&id=eq.${id}` }).catch(fallo);
+    i.hecho = !i.hecho; guarda('lista', lista); pintaLista();
+    enviaCambio({ tipo: 'cambio', tabla: 'lista', ids: [id], cuerpo: { hecho: i.hecho } });
   }
-  guarda('lista', lista); pintaLista();
+  if (b.dataset.acc === 'mas') cambiaCantidad(i, cant(i) + 1);
+  if (b.dataset.acc === 'menos') cambiaCantidad(i, cant(i) - 1);
 });
 $('#form-lista').addEventListener('submit', e => {
   e.preventDefault();
   const t = $('#nuevo-item').value.trim(); if (!t) return;
   anadeALista(t, null); $('#nuevo-item').value = '';
 });
-$('#borrar-hechos').onclick = () => {
-  lista = lista.filter(i => !i.hecho); guarda('lista', lista); pintaLista();
-  if (enNube()) api('lista', { metodo: 'DELETE', filtro: '&hecho=eq.true' }).catch(fallo);
-};
+$('#borrar-hechos').onclick = () => quitaDeLista(lista.filter(i => i.hecho).map(i => i.id));
 
 // ---------- Recetas ----------
 function recetaEjemplo() {
@@ -320,13 +450,13 @@ function abreReceta(id) {
     ${r.pasos.length ? `<h3>Cómo se hace</h3><ol class="pasos">${r.pasos.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
     ${r.autor === yo || r.autor === 'Ejemplo' ? `<button class="enlace" id="borrar-receta">Borrar receta</button>` : ''}
   </div>`);
-  $('#todo-lista').onclick = () => { r.ingredientes.forEach(i => anadeALista(i.texto, i.pid)); cierraHoja(); avisa('Ingredientes añadidos ✓'); };
+  $('#todo-lista').onclick = () => { r.ingredientes.forEach(i => anadeALista(i.texto, i.pid, true)); cierraHoja(); avisa('Ingredientes añadidos ✓'); };
   $('.ingr').onclick = e => { const li = e.target.closest('[data-id]'); if (li) abreProducto(li.dataset.id); };
   const b = $('#borrar-receta');
   if (b) b.onclick = () => {
     if (!confirm('¿Borrar esta receta?')) return;
     recetas = recetas.filter(x => x.id !== id); guarda('recetas', recetas); pintaRecetas(); cierraHoja();
-    if (enNube() && id > 0) api('recetas', { metodo: 'DELETE', filtro: `&id=eq.${id}` }).catch(fallo);
+    enviaCambio({ tipo: 'borrar', tabla: 'recetas', ids: [id] });
   };
 }
 
@@ -366,12 +496,10 @@ $('#nueva-receta').onclick = () => {
     const datos = { titulo: $('#r-titulo').value.trim(), autor: yo || 'Alguien',
       raciones: +$('#r-rac').value || null, ingredientes: ingr,
       pasos: $('#r-pasos').value.split('\n').map(s => s.trim()).filter(Boolean) };
-    const nueva = { id: -Date.now(), ...datos };
+    const nueva = { id: idProvisional(), ...datos };
     recetas.unshift(nueva);
     guarda('recetas', recetas); pintaRecetas(); cierraHoja(); avisa('Receta guardada ✓');
-    if (enNube()) api('recetas', { metodo: 'POST', cuerpo: datos })
-      .then(([fila]) => { Object.assign(nueva, fila); guarda('recetas', recetas); pintaRecetas(); })
-      .catch(fallo);
+    enviaCambio({ tipo: 'nuevo', tabla: 'recetas', tmp: nueva.id, cuerpo: datos });
   };
 };
 
@@ -427,6 +555,8 @@ function avisa(t) {
 }
 
 // ---------- Arranque ----------
+document.addEventListener('error', e => { if (e.target.tagName === 'IMG') e.target.style.display = 'none'; }, true);
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 $('#quien').textContent = yo || '¿Quién?';
 if (!yo || (HAY_NUBE && !familia)) eligeQuien();
 cargaCatalogo().then(() => {
